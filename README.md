@@ -58,6 +58,8 @@ npm run build
 node examples/github-pagination.mjs
 ```
 
+The demo uses `onWait` to print the reason and planned duration whenever pacing delays a request before dispatch.
+
 ## Example 2 — plain request loop against any API
 
 ```ts
@@ -90,6 +92,15 @@ for (const id of ids) {
   }
 }
 ```
+
+To see a retry without external API credentials, run the local server example:
+
+```bash
+npm run build
+node examples/retry-after.mjs
+```
+
+The server replies with `429` and `Retry-After: 1`, then returns `200` on the next request. The `onRetry` hook logs the status, delay, and upcoming attempt.
 
 ## Adapters (axios, got, undici)
 

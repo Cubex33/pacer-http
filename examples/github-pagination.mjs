@@ -69,7 +69,12 @@ const base = `http://127.0.0.1:${server.address().port}`;
  * The client: plain fetch + pacer. No SDK, no sleeps, no retry code.
  * ------------------------------------------------------------------ */
 
-const fetch = pacer(globalThis.fetch, { maxConcurrent: 2 });
+const fetch = pacer(globalThis.fetch, {
+  maxConcurrent: 2,
+  onWait: ({ reason, waitMs }) => {
+    console.log(`Pacing: waiting ${Math.round(waitMs)} ms (${reason})`);
+  },
+});
 
 function nextLink(header) {
   const match = /<([^>]+)>;\s*rel="next"/.exec(header ?? "");
