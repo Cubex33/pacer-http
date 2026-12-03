@@ -1,5 +1,13 @@
 import { createAbortError, type Clock } from "./clock.js";
-import type { PacerJitter, PacerOptions, RateLimitState, RetryInfo, TokenQuota } from "../types.js";
+import type {
+  PacerJitter,
+  PacerOptions,
+  RateLimitState,
+  RetryInfo,
+  TokenQuota,
+  WaitInfo,
+  WaitReason,
+} from "../types.js";
 
 /** Fully-resolved pacer configuration (defaults applied). */
 export interface ResolvedPacerOptions {
@@ -15,6 +23,7 @@ export interface ResolvedPacerOptions {
   readonly shouldPauseTokens: (q: TokenQuota) => boolean;
   readonly onStateChange: ((key: string, s: RateLimitState | null) => void) | null;
   readonly onRetry: ((info: RetryInfo) => void) | null;
+  readonly onWait: ((info: WaitInfo) => void) | null;
 }
 
 const DEFAULT_RETRY_ON: readonly number[] = [429];
@@ -31,20 +40,66 @@ export function defaultKey(url: string): string {
   }
 }
 
+function invalid(name: string, value: unknown, expectation: string): RangeError {
+  return new RangeError(`pacer-http: ${name} must be ${expectation}, got ${String(value)}`);
+}
+
+function assertPositiveInteger(name: string, value: number): void {
+  if (!Number.isInteger(value) || value < 1) {
+    throw invalid(name, value, "a positive integer");
+  }
+}
+
+function assertNonNegativeInteger(name: string, value: number): void {
+  if (!Number.isInteger(value) || value < 0) {
+    throw invalid(name, value, "a non-negative integer");
+  }
+}
+
+function assertNonNegative(name: string, value: number): void {
+  if (typeof value !== "number" || Number.isNaN(value) || value < 0) {
+    throw invalid(name, value, "a non-negative number");
+  }
+}
+
+function assertPositiveNumber(name: string, value: number): void {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    throw invalid(name, value, "a positive finite number");
+  }
+}
+
+function assertUnboundedOrInteger(name: string, value: number): void {
+  if (value !== Number.POSITIVE_INFINITY && (!Number.isInteger(value) || value < 1)) {
+    throw invalid(name, value, "a positive integer or Infinity");
+  }
+}
+
 export function resolvePacerOptions(opts: PacerOptions = {}): ResolvedPacerOptions {
+  const initial = opts.initial ?? null;
+  if (initial !== null) {
+    assertPositiveInteger("initial.limit", initial.limit);
+    assertPositiveNumber("initial.windowMs", initial.windowMs);
+  }
+  const maxConcurrent = opts.maxConcurrent ?? Number.POSITIVE_INFINITY;
+  assertUnboundedOrInteger("maxConcurrent", maxConcurrent);
+  const maxRetries = opts.maxRetries ?? DEFAULT_MAX_RETRIES;
+  assertNonNegativeInteger("maxRetries", maxRetries);
+  const maxWaitMs = opts.maxWaitMs ?? DEFAULT_MAX_WAIT_MS;
+  assertNonNegative("maxWaitMs", maxWaitMs);
   return {
-    initial: opts.initial ?? null,
-    maxConcurrent: opts.maxConcurrent ?? Number.POSITIVE_INFINITY,
+    initial,
+    maxConcurrent,
     retryOn: new Set(opts.retryOn ?? DEFAULT_RETRY_ON),
-    maxRetries: opts.maxRetries ?? DEFAULT_MAX_RETRIES,
+    maxRetries,
     jitter: opts.jitter ?? "full",
     keyFn: opts.key ?? defaultKey,
-    maxWaitMs: opts.maxWaitMs ?? DEFAULT_MAX_WAIT_MS,
+    maxWaitMs,
     shouldPause: opts.shouldPause ?? ((s) => s.remaining <= 1),
     tokenCost: opts.tokenCost ?? null,
     shouldPauseTokens: opts.shouldPauseTokens ?? ((q) => q.remaining <= 0),
     onStateChange: opts.onStateChange ?? null,
     onRetry: opts.onRetry ?? null,
+    onWait: opts.onWait ?? null,
   };
 }
 
@@ -98,6 +153,10 @@ class Semaphore {
   constructor(private readonly limit: number) {}
 
   async acquire(signal?: AbortSignal): Promise<void> {
+    // An already-aborted signal never fires an "abort" event for a listener
+    // added afterwards, so check it up front: otherwise a queued request
+    // would wait for a slot it will never use.
+    if (signal?.aborted) throw createAbortError();
     if (this.taken < this.limit) {
       this.taken++;
       return;
@@ -124,7 +183,8 @@ class Semaphore {
   }
 }
 
-type Decision = { kind: "dispatch" } | { kind: "wait"; waitMs: number };
+type Decision =
+  { kind: "dispatch" } | { kind: "wait"; waitMs: number; reason: WaitReason; reset: number | null };
 
 /** Per-key limiter state. */
 class KeyRuntime {
@@ -346,11 +406,16 @@ export class AdaptiveLimiter {
       if (decision.kind === "dispatch") {
         return this.execute(rt, fn, signal, tokenCost);
       }
-      await this.sleepInterruptible(
-        rt,
-        decision.waitMs + jitterMs(decision.waitMs, this.opts.jitter),
-        signal,
-      );
+      const waitMs = decision.waitMs + jitterMs(decision.waitMs, this.opts.jitter);
+      // Observability hook (like onStateChange/onRetry, exceptions propagate
+      // to the caller and abort the request).
+      this.opts.onWait?.({
+        key,
+        reason: decision.reason,
+        waitMs,
+        reset: decision.reset === null ? null : new Date(decision.reset),
+      });
+      await this.sleepInterruptible(rt, waitMs, signal);
     }
   }
 
@@ -384,7 +449,7 @@ export class AdaptiveLimiter {
     if (rt.minIntervalMs > 0 && rt.lastDispatchAt !== null) {
       const dueAt = rt.lastDispatchAt + rt.minIntervalMs;
       if (dueAt > now) {
-        return { kind: "wait", waitMs: dueAt - now };
+        return { kind: "wait", waitMs: dueAt - now, reason: "interval", reset: null };
       }
     }
     return { kind: "dispatch" };
@@ -400,7 +465,7 @@ export class AdaptiveLimiter {
       return { kind: "dispatch" };
     }
     rt.pausedForResetAt = rt.resetAt;
-    return { kind: "wait", waitMs };
+    return { kind: "wait", waitMs, reason: "quota", reset: rt.resetAt };
   }
 
   /** Token counterpart of {@link AdaptiveLimiter.pauseDecision}. */
@@ -413,7 +478,7 @@ export class AdaptiveLimiter {
       return { kind: "dispatch" };
     }
     rt.pausedForTokenResetAt = rt.tokenResetAt;
-    return { kind: "wait", waitMs };
+    return { kind: "wait", waitMs, reason: "tokens", reset: rt.tokenResetAt };
   }
 
   /**

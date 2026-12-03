@@ -10,4 +10,6 @@ export type {
   RateLimitWindow,
   RetryInfo,
   TokenQuota,
+  WaitInfo,
+  WaitReason,
 } from "./types.js";

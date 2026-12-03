@@ -44,6 +44,8 @@ export class SystemClock implements Clock {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
     let wake: () => void = () => {};
+    /** Detaches the abort listener (no-op until one is installed). */
+    let detach: () => void = () => {};
     const promise = new Promise<void>((resolve, reject) => {
       wake = resolve;
       if (signal?.aborted) {
@@ -57,10 +59,11 @@ export class SystemClock implements Clock {
         if (timer !== undefined) clearTimeout(timer);
         reject(createAbortError());
       };
+      detach = () => signal?.removeEventListener("abort", onAbort);
       timer = setTimeout(
         () => {
           settled = true;
-          signal?.removeEventListener("abort", onAbort);
+          detach();
           resolve();
         },
         Math.max(0, ms),
@@ -73,6 +76,9 @@ export class SystemClock implements Clock {
         if (settled) return;
         settled = true;
         if (timer !== undefined) clearTimeout(timer);
+        // Without this, a cancelled wait would leave its abort listener on a
+        // long-lived signal until the next abort (a leak across retries).
+        detach();
         wake();
       },
     };

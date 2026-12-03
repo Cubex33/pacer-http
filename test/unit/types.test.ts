@@ -16,6 +16,8 @@ import {
   type ScheduleOptions,
   type SleepHandle,
   type TokenQuota,
+  type WaitInfo,
+  type WaitReason,
 } from "../../src/index.js";
 
 describe("public API types", () => {
@@ -87,9 +89,20 @@ describe("public API types", () => {
       shouldPauseTokens?: (q: TokenQuota) => boolean;
       onStateChange?: (key: string, s: RateLimitState | null) => void;
       onRetry?: (info: RetryInfo) => void;
+      onWait?: (info: WaitInfo) => void;
       clock?: Clock;
     }>();
     expectTypeOf<PacerJitter>().toEqualTypeOf<"none" | "full">();
+  });
+
+  it("WaitInfo describes a paced wait", () => {
+    expectTypeOf<WaitReason>().toEqualTypeOf<"quota" | "tokens" | "interval">();
+    expectTypeOf<WaitInfo>().toEqualTypeOf<{
+      key: string;
+      reason: WaitReason;
+      waitMs: number;
+      reset: Date | null;
+    }>();
   });
 
   it("RetryInfo carries the retry payload", () => {

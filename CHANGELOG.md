@@ -3,6 +3,41 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.0] — 2026-12-03
+
+### Added
+
+- `onWait` observability hook (`pacer()` / `new Pacer()`): fired exactly once
+  right before a request is delayed by pacing, with `{ key, reason, waitMs,
+reset }` — `reason` is `"quota"`, `"tokens"` or `"interval"`, `waitMs`
+  includes jitter, and `reset` is the targeted reset point (`null` for
+  interval waits). Concurrency-queue waits are not reported (no predictable
+  duration). Makes a paced request distinguishable from a hung one. The
+  `WaitInfo` and `WaitReason` types are exported. Callback exceptions
+  propagate to the caller, matching `onStateChange` / `onRetry`.
+- Option validation: `maxConcurrent` must be a positive integer or `Infinity`,
+  `maxRetries` a non-negative integer, `maxWaitMs` a non-negative number or
+  `Infinity`, and `initial.limit` / `initial.windowMs` positive. Invalid
+  values throw a `RangeError` from the constructor instead of silently
+  deadlocking (`maxConcurrent: 0`) or producing `NaN` spacing.
+
+### Fixed
+
+- A request whose `AbortSignal` was already aborted while it waited for a
+  `maxConcurrent` slot never settled: listeners added to an already-aborted
+  signal never fire. The semaphore now checks `signal.aborted` before
+  queueing and rejects with `AbortError` immediately.
+- `SystemClock.sleep()`'s `cancel()` left its `abort` listener attached to the
+  caller's signal (it was only removed when the timer fired or aborted). Long
+  retry chains on one signal accumulated listeners; cancellation now detaches
+  it.
+
+### Changed
+
+- README: interval waits **are** jittered like every other wait (the previous
+  "interval pacing is never jittered" note contradicted the implementation);
+  document `onWait` and the constructor's option validation.
+
 ## [0.3.1] — 2026-11-12
 
 ### Fixed

@@ -80,6 +80,39 @@ export interface RetryInfo {
   retryAfterMs: number | null;
 }
 
+/**
+ * Why a request was delayed before dispatch. Reported through
+ * {@link PacerOptions.onWait}.
+ *
+ * - `"quota"` — the request dimension would overdraw the advertised budget
+ *   (or `shouldPause` asked for a pause): waiting for the quota reset.
+ * - `"tokens"` — the token dimension would overdraw the advertised budget
+ *   (or `shouldPauseTokens` asked for a pause): waiting for the token reset.
+ * - `"interval"` — pacing to the minimum interval implied by the static
+ *   `initial` fallback or by IETF multi-window policies.
+ */
+export type WaitReason = "quota" | "tokens" | "interval";
+
+/**
+ * Payload for the {@link PacerOptions.onWait} observability hook, fired once
+ * whenever a request is about to be delayed by pacing.
+ */
+export interface WaitInfo {
+  /** Bucket key the delayed request runs under. */
+  key: string;
+  /** Why the request is waiting. */
+  reason: WaitReason;
+  /** Actual wait before the next decision, in milliseconds, including jitter. */
+  waitMs: number;
+  /**
+   * Absolute reset point the pause targets, or `null` when there is none
+   * (`reason: "interval"`). A pause toward a reset is cut short when fresh
+   * state arrives (a new window starts, budget grows, `reset()` is called) or
+   * the request's signal aborts — `onWait` still fired with the original wait.
+   */
+  reset: Date | null;
+}
+
 /** Options for {@link pacer} / {@link Pacer}. All fields are optional. */
 export interface PacerOptions {
   /**
@@ -162,6 +195,16 @@ export interface PacerOptions {
    * callback propagate to the caller, exactly like `onStateChange`'s.
    */
   onRetry?: (info: RetryInfo) => void;
+  /**
+   * Wait observability hook: fired exactly once right before a request is
+   * delayed by pacing (quota reset, token reset, or interval spacing) with
+   * `{ key, reason, waitMs, reset }` (see {@link WaitInfo}). Concurrency-queue
+   * waits are not reported (they have no predictable duration). A pause can
+   * end early when fresh headers arrive or the request is aborted; the hook
+   * always reports the wait as it started. Exceptions thrown by the callback
+   * propagate to the caller, exactly like `onStateChange`'s.
+   */
+  onWait?: (info: WaitInfo) => void;
   /**
    * Clock injection (testing / simulation). Default: system clock.
    */
